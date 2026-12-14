@@ -21,7 +21,7 @@ async-trait = "0.1"
 base64 = "0.22"
 futures = "0.3"
 prost = "0.14"
-rcgen = "0.14"
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 rmp-serde = "1.1"
 serde = { version = "1.0", features = ["derive"] }
 serde_bytes = "0.11"
@@ -30,7 +30,7 @@ time = "0.3"
 tokio = "1.48"
 tokio-stream = { version = "0.1", features = ["net", "sync"] }
 tokio-util = "0.7"
-tonic = { version = "0.14", features = ["tls-ring", "transport"] }
+tonic = { version = "0.14", features = ["tls-aws-lc", "transport"] }
 tonic-prost = { version = "0.14", features = [] }
 tower-http = { version = "0.6", features = ["trace"] }
 tracing = "0.1"

@@ -309,8 +309,11 @@ impl TlsConfig {
             });
         }
 
-        // Read the client certificate
-        let client_cert = tonic::transport::Certificate::from_pem(env_cert);
+        // Terraform asks for TLS by passing its client certificate, which is
+        // self-signed with `CA:true`. rustls-webpki refuses a CA certificate
+        // presented as a leaf, so requesting client authentication would fail
+        // every handshake. The server presents its own certificate and does
+        // not authenticate the client.
 
         // Parameters to generate the server certificate
         let mut cp = rcgen::CertificateParams::new(["localhost".to_string()])?;
@@ -337,13 +340,10 @@ impl TlsConfig {
         let keypair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384)?;
         let server_cert = cp.self_signed(&keypair)?;
 
-        let tls_config = ServerTlsConfig::new()
-            .client_ca_root(client_cert)
-            .client_auth_optional(true)
-            .identity(Identity::from_pem(
-                server_cert.pem(),
-                keypair.serialize_pem(),
-            ));
+        let tls_config = ServerTlsConfig::new().identity(Identity::from_pem(
+            server_cert.pem(),
+            keypair.serialize_pem(),
+        ));
 
         Ok(Self {
             server: Some(tls_config),
