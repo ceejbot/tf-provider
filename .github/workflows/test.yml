@@ -65,7 +65,8 @@ jobs:
           - { platform: i686-unknown-freebsd, os: linux, runner: ubuntu-latest, run: false }
           - { platform: x86_64-unknown-freebsd, os: linux, runner: ubuntu-latest, run: false }
           #- { platform: aarch64-unknown-netbsd, os: linux, runner: ubuntu-latest, run: true } # No rust core
-          - { platform: x86_64-unknown-netbsd, os: linux, runner: ubuntu-latest, run: false }
+          # aws-lc calls getentropy(), which NetBSD gained in release 10; the default sysroot is 9.
+          - { platform: x86_64-unknown-netbsd, cross: x86_64-unknown-netbsd@10, os: linux, runner: ubuntu-latest, run: false }
 
           # WASM
           #- { platform: wasm32-wasi, os: linux, runner: ubuntu-latest, run: true } # Incompatible Tokio
@@ -138,7 +139,7 @@ jobs:
       - name: Install cross-compilation tools
         uses: taiki-e/setup-cross-toolchain-action@926f9eb3af2b3f41b71e29cebb5615c3114be767 # v1.44.0
         with:
-          target: ${{ matrix.target.platform }}
+          target: ${{ matrix.target.cross || matrix.target.platform }}
       - name: Install terraform
         if: matrix.target.run
         uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
