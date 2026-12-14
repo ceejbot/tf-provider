@@ -13,6 +13,7 @@ jobs:
   dump-ctx:
     name: Context
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions: {}
     steps:
       - name: Dump Github context
@@ -20,6 +21,7 @@ jobs:
   msrv:
     name: Minimum Rust Version
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -55,6 +57,7 @@ jobs:
   format:
     name: Format
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -129,6 +132,7 @@ jobs:
           - { platform: i686-pc-windows-msvc, os: windows, runner: windows-latest, run: true }
           - { platform: x86_64-pc-windows-msvc, os: windows, runner: windows-latest, run: true }
     runs-on: ${{ matrix.target.runner }}
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -188,6 +192,7 @@ jobs:
   miri:
     name: Miri (${{ matrix.target }})
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
     strategy:
