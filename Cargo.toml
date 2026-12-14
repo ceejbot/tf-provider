@@ -22,17 +22,18 @@ async-trait = "0.1"
 base64 = "0.23"
 futures = "0.3"
 prost = "0.14"
-rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
 rmp-serde = "1.1"
-rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "logging", "std", "tls12"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_bytes = "0.11"
 serde_json = "1.0"
 time = "0.3"
-tokio = "1.48"
+tokio = { version = "1.48", features = ["macros", "net", "sync", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "logging", "tls12"] }
 tokio-stream = { version = "0.1", features = ["net", "sync"] }
 tokio-util = "0.7"
-tonic = { version = "0.14", features = ["tls-aws-lc", "transport"] }
+tonic = { version = "0.14", features = ["tls-connect-info", "transport"] }
 tonic-prost = { version = "0.14", features = [] }
 tower-http = { version = "0.7", features = ["trace"] }
 tracing = "0.1"
@@ -43,3 +44,4 @@ tonic-prost-build = "0.14"
 
 [dev-dependencies]
 rand = "0.10"
+tokio = { version = "1.48", features = ["io-util", "macros", "rt"] }
