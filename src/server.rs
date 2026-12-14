@@ -309,6 +309,13 @@ impl TlsConfig {
             });
         }
 
+        // tonic builds its rustls config from the process-wide crypto
+        // provider. When a provider binary's other dependencies also enable
+        // rustls's `ring` feature, rustls cannot choose between the two and
+        // panics. Installing ours settles it. An `Err` means the binary
+        // already installed one, and that choice stands.
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+
         // Terraform asks for TLS by passing its client certificate, which is
         // self-signed with `CA:true`. rustls-webpki refuses a CA certificate
         // presented as a leaf, so requesting client authentication would fail

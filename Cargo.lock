@@ -1257,6 +1257,7 @@ dependencies = [
  "rand",
  "rcgen",
  "rmp-serde",
+ "rustls",
  "serde",
  "serde_bytes",
  "serde_json",
