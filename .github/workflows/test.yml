@@ -79,7 +79,7 @@ jobs:
           # Linux Musl
           - { platform: aarch64-unknown-linux-musl, os: linux, runner: ubuntu-latest, run: true }
           - { platform: arm-unknown-linux-musleabi, os: linux, runner: ubuntu-latest, run: true }
-          #- { platform: i586-unknown-linux-musl, os: linux, runner: ubuntu-latest, run: true } # Incompatible Ring: no SSE
+          - { platform: i586-unknown-linux-musl, os: linux, runner: ubuntu-latest, run: true }
           - { platform: i686-unknown-linux-musl, os: linux, runner: ubuntu-latest, run: true }
           - { platform: x86_64-unknown-linux-musl, os: linux, runner: ubuntu-latest, run: true }
 
@@ -87,19 +87,19 @@ jobs:
           # Redundant with Linux Musl
           # - { platform: aarch64-unknown-linux-gnu, os: linux, runner: ubuntu-latest, run: true }
           # - { platform: arm-unknown-linux-gnueabi, os: linux, runner: ubuntu-latest, run: true }
-          # #- { platform: i586-unknown-linux-gnu, os: linux, runner: ubuntu-latest, run: true } # Incompatible Ring: no SSE
+          # - { platform: i586-unknown-linux-gnu, os: linux, runner: ubuntu-latest, run: true }
           # - { platform: i686-unknown-linux-gnu, os: linux, runner: ubuntu-latest, run: true }
           # - { platform: x86_64-unknown-linux-gnu, os: linux, runner: ubuntu-latest, run: true }
 
           #- { platform: mips-unknown-linux-gnu, os: linux, runner: ubuntu-latest, run: true } # No rust core
-          #- { platform: mips64-unknown-linux-gnuabi64, os: linux, runner: ubuntu-latest, run: true } # No rust core, Incompatible Ring: unknown Arch
+          #- { platform: mips64-unknown-linux-gnuabi64, os: linux, runner: ubuntu-latest, run: true } # No rust core
           - { platform: powerpc-unknown-linux-gnu, os: linux, runner: ubuntu-latest, run: true }
           - { platform: powerpc64-unknown-linux-gnu, os: linux, runner: ubuntu-latest, run: true }
-          #- { platform: riscv32gc-unknown-linux-gnu, os: linux, runner: ubuntu-latest, run: true } # No rust core, Incompatible Ring: unknown Arch
+          #- { platform: riscv32gc-unknown-linux-gnu, os: linux, runner: ubuntu-latest, run: true } # No rust core
           - { platform: riscv64gc-unknown-linux-gnu, os: linux, runner: ubuntu-latest, run: true }
           - { platform: s390x-unknown-linux-gnu, os: linux, runner: ubuntu-latest, run: true }
-          #- { platform: sparc-unknown-linux-gnu, os: linux, runner: ubuntu-latest, run: true } # Incompatible Ring: unknown Arch
-          #- { platform: sparc64-unknown-linux-gnu, os: linux, runner: ubuntu-latest, run: true } # Incompatible Ring: unknown Arch
+          #- { platform: sparc-unknown-linux-gnu, os: linux, runner: ubuntu-latest, run: true } # No rust core
+          - { platform: sparc64-unknown-linux-gnu, os: linux, runner: ubuntu-latest, run: true }
 
           # MacOS
           - { platform: aarch64-apple-darwin, os: darwin, runner: macos-latest, run: true }
@@ -107,7 +107,6 @@ jobs:
 
           # Windows
           - { platform: aarch64-pc-windows-msvc, os: windows, runner: windows-latest, run: false }
-          #- { platform: i586-pc-windows-msvc, os: windows, runner: windows-latest, run: true } # Incompatible Ring: no SSE
           - { platform: i686-pc-windows-msvc, os: windows, runner: windows-latest, run: true }
           - { platform: x86_64-pc-windows-msvc, os: windows, runner: windows-latest, run: true }
         toolchain:
