@@ -52,8 +52,26 @@ jobs:
       - name: Test
         run: |
           cargo test --all --locked
+  format:
+    name: Format
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+          components: rustfmt
+      - name: Format
+        run: |
+          cargo fmt --all --check
   build-and-release:
-    name: Build and Test
+    name: Build and Test (${{ matrix.target.platform }})
     permissions:
       contents: read
     strategy:
@@ -110,9 +128,6 @@ jobs:
           - { platform: aarch64-pc-windows-msvc, os: windows, runner: windows-latest, run: false }
           - { platform: i686-pc-windows-msvc, os: windows, runner: windows-latest, run: true }
           - { platform: x86_64-pc-windows-msvc, os: windows, runner: windows-latest, run: true }
-        toolchain:
-          - stable
-          - nightly
     runs-on: ${{ matrix.target.runner }}
     steps:
       - name: Checkout
@@ -123,19 +138,11 @@ jobs:
         with:
           tool: protoc,sccache
       - name: Install toolchain
-        if: ${{ !contains(matrix.toolchain, 'nightly') }}
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           targets: ${{ matrix.target.platform }}
-          toolchain: ${{ matrix.toolchain }}
-          components: rustfmt,clippy
-      - name: Install toolchain (with miri)
-        if: contains(matrix.toolchain, 'nightly')
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          targets: ${{ matrix.target.platform }}
-          toolchain: ${{ matrix.toolchain }}
-          components: rust-src,rustfmt,clippy,miri
+          toolchain: stable
+          components: clippy
       - name: Install cross-compilation tools
         uses: taiki-e/setup-cross-toolchain-action@926f9eb3af2b3f41b71e29cebb5615c3114be767 # v1.44.0
         with:
@@ -146,7 +153,7 @@ jobs:
       - name: Setup Cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: "build-${{ matrix.toolchain }}-${{ matrix.target.platform }}"
+          shared-key: "build-stable-${{ matrix.target.platform }}"
       - name: Build
         run: |
           cargo build --all --locked
@@ -161,10 +168,6 @@ jobs:
         if: matrix.target.run
         run: |
           cargo test --all --locked --release
-      - name: Test Miri
-        if: contains(matrix.toolchain, 'nightly')
-        run: |
-          cargo miri test --all --locked
       - name: Test Examples
         if: matrix.target.run
         shell: bash
@@ -179,9 +182,53 @@ jobs:
               terraform destroy -auto-approve
             )
           done
-      - name: Format
-        run: |
-          cargo fmt --all --check
       - name: Clippy
         run: |
           cargo clippy --all --no-deps -- -Dwarnings -Dunused-crate-dependencies
+  miri:
+    name: Miri (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # Miri finds layout and byte-order bugs, so it runs once for each
+        # combination of pointer width and endianness. These are also the only
+        # jobs on nightly, so they build and test there too.
+        target:
+          - x86_64-unknown-linux-musl # 64-bit, little-endian
+          - i686-unknown-linux-musl # 32-bit, little-endian
+          - s390x-unknown-linux-gnu # 64-bit, big-endian
+          - powerpc-unknown-linux-gnu # 32-bit, big-endian
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: protoc
+      - name: Install toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          targets: ${{ matrix.target }}
+          toolchain: nightly
+          components: rust-src,miri
+      - name: Install cross-compilation tools
+        uses: taiki-e/setup-cross-toolchain-action@926f9eb3af2b3f41b71e29cebb5615c3114be767 # v1.44.0
+        with:
+          target: ${{ matrix.target }}
+      - name: Setup Cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: "build-nightly-${{ matrix.target }}"
+      - name: Build
+        run: |
+          cargo build --all --examples --locked
+      - name: Test
+        run: |
+          cargo test --all --locked
+      - name: Test Miri
+        run: |
+          cargo miri test --all --locked
