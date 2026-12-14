@@ -22,7 +22,7 @@ use std::fs::File;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use base64::Engine;
 use futures::TryFutureExt;
 use rcgen::{BasicConstraints, IsCa};
@@ -44,7 +44,7 @@ use crate::data_source::DynamicDataSource;
 use crate::plugin::GrpcIo;
 use crate::provider::DynamicProvider;
 use crate::resource::DynamicResource;
-use crate::{schema::Schema, Diagnostics};
+use crate::{Diagnostics, schema::Schema};
 
 const CORE_PROTOCOL_VERSION: u8 = 1;
 
@@ -309,8 +309,18 @@ impl TlsConfig {
             });
         }
 
-        // Read the client certificate
-        let client_cert = tonic::transport::Certificate::from_pem(env_cert);
+        // tonic builds its rustls config from the process-wide crypto
+        // provider. When a provider binary's other dependencies also enable
+        // rustls's `ring` feature, rustls cannot choose between the two and
+        // panics. Installing ours settles it. An `Err` means the binary
+        // already installed one, and that choice stands.
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+
+        // Terraform asks for TLS by passing its client certificate, which is
+        // self-signed with `CA:true`. rustls-webpki refuses a CA certificate
+        // presented as a leaf, so requesting client authentication would fail
+        // every handshake. The server presents its own certificate and does
+        // not authenticate the client.
 
         // Parameters to generate the server certificate
         let mut cp = rcgen::CertificateParams::new(["localhost".to_string()])?;
@@ -337,13 +347,10 @@ impl TlsConfig {
         let keypair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384)?;
         let server_cert = cp.self_signed(&keypair)?;
 
-        let tls_config = ServerTlsConfig::new()
-            .client_ca_root(client_cert)
-            .client_auth_optional(true)
-            .identity(Identity::from_pem(
-                server_cert.pem(),
-                keypair.serialize_pem(),
-            ));
+        let tls_config = ServerTlsConfig::new().identity(Identity::from_pem(
+            server_cert.pem(),
+            keypair.serialize_pem(),
+        ));
 
         Ok(Self {
             server: Some(tls_config),
@@ -352,7 +359,7 @@ impl TlsConfig {
     }
 
     fn builder(&self) -> Result<tonic::transport::server::Server> {
-        if let Some(ref tls_config) = &self.server {
+        if let Some(tls_config) = &self.server {
             Ok(tonic::transport::server::Server::builder().tls_config(tls_config.clone())?)
         } else {
             Ok(tonic::transport::server::Server::builder())

@@ -7,15 +7,76 @@ on:
 
 name: Test
 
+permissions: {}
+
 jobs:
   dump-ctx:
     name: Context
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions: {}
     steps:
       - name: Dump Github context
-        uses: crazy-max/ghaction-dump-context@v2
+        uses: crazy-max/ghaction-dump-context@4d9eeaf15dd59aa4346919ea84a84ccf514b4db8 # v3.1.0
+  msrv:
+    name: Minimum Rust Version
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: protoc
+      # Read from Cargo.toml so the declared version and the tested one cannot drift apart.
+      - name: Read rust-version
+        id: msrv
+        run: |
+          set -ex
+          version="$(sed -n 's/^rust-version\s*=\s*"\(.*\)"\s*$/\1/p' Cargo.toml)"
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Install toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: ${{ steps.msrv.outputs.version }}
+      - name: Setup Cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: "msrv"
+      - name: Build
+        run: |
+          cargo build --all --examples --locked
+      - name: Test
+        run: |
+          cargo test --all --locked
+  format:
+    name: Format
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+          components: rustfmt
+      - name: Format
+        run: |
+          cargo fmt --all --check
   build-and-release:
-    name: Build and Test
+    name: Build and Test (${{ matrix.target.platform }})
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -25,7 +86,8 @@ jobs:
           - { platform: i686-unknown-freebsd, os: linux, runner: ubuntu-latest, run: false }
           - { platform: x86_64-unknown-freebsd, os: linux, runner: ubuntu-latest, run: false }
           #- { platform: aarch64-unknown-netbsd, os: linux, runner: ubuntu-latest, run: true } # No rust core
-          - { platform: x86_64-unknown-netbsd, os: linux, runner: ubuntu-latest, run: false }
+          # aws-lc calls getentropy(), which NetBSD gained in release 10; the default sysroot is 9.
+          - { platform: x86_64-unknown-netbsd, cross: x86_64-unknown-netbsd@10, os: linux, runner: ubuntu-latest, run: false }
 
           # WASM
           #- { platform: wasm32-wasi, os: linux, runner: ubuntu-latest, run: true } # Incompatible Tokio
@@ -39,7 +101,7 @@ jobs:
           # Linux Musl
           - { platform: aarch64-unknown-linux-musl, os: linux, runner: ubuntu-latest, run: true }
           - { platform: arm-unknown-linux-musleabi, os: linux, runner: ubuntu-latest, run: true }
-          #- { platform: i586-unknown-linux-musl, os: linux, runner: ubuntu-latest, run: true } # Incompatible Ring: no SSE
+          - { platform: i586-unknown-linux-musl, os: linux, runner: ubuntu-latest, run: true }
           - { platform: i686-unknown-linux-musl, os: linux, runner: ubuntu-latest, run: true }
           - { platform: x86_64-unknown-linux-musl, os: linux, runner: ubuntu-latest, run: true }
 
@@ -47,19 +109,19 @@ jobs:
           # Redundant with Linux Musl
           # - { platform: aarch64-unknown-linux-gnu, os: linux, runner: ubuntu-latest, run: true }
           # - { platform: arm-unknown-linux-gnueabi, os: linux, runner: ubuntu-latest, run: true }
-          # #- { platform: i586-unknown-linux-gnu, os: linux, runner: ubuntu-latest, run: true } # Incompatible Ring: no SSE
+          # - { platform: i586-unknown-linux-gnu, os: linux, runner: ubuntu-latest, run: true }
           # - { platform: i686-unknown-linux-gnu, os: linux, runner: ubuntu-latest, run: true }
           # - { platform: x86_64-unknown-linux-gnu, os: linux, runner: ubuntu-latest, run: true }
 
           #- { platform: mips-unknown-linux-gnu, os: linux, runner: ubuntu-latest, run: true } # No rust core
-          #- { platform: mips64-unknown-linux-gnuabi64, os: linux, runner: ubuntu-latest, run: true } # No rust core, Incompatible Ring: unknown Arch
+          #- { platform: mips64-unknown-linux-gnuabi64, os: linux, runner: ubuntu-latest, run: true } # No rust core
           - { platform: powerpc-unknown-linux-gnu, os: linux, runner: ubuntu-latest, run: true }
           - { platform: powerpc64-unknown-linux-gnu, os: linux, runner: ubuntu-latest, run: true }
-          #- { platform: riscv32gc-unknown-linux-gnu, os: linux, runner: ubuntu-latest, run: true } # No rust core, Incompatible Ring: unknown Arch
+          #- { platform: riscv32gc-unknown-linux-gnu, os: linux, runner: ubuntu-latest, run: true } # No rust core
           - { platform: riscv64gc-unknown-linux-gnu, os: linux, runner: ubuntu-latest, run: true }
           - { platform: s390x-unknown-linux-gnu, os: linux, runner: ubuntu-latest, run: true }
-          #- { platform: sparc-unknown-linux-gnu, os: linux, runner: ubuntu-latest, run: true } # Incompatible Ring: unknown Arch
-          #- { platform: sparc64-unknown-linux-gnu, os: linux, runner: ubuntu-latest, run: true } # Incompatible Ring: unknown Arch
+          #- { platform: sparc-unknown-linux-gnu, os: linux, runner: ubuntu-latest, run: true } # No rust core
+          - { platform: sparc64-unknown-linux-gnu, os: linux, runner: ubuntu-latest, run: true }
 
           # MacOS
           - { platform: aarch64-apple-darwin, os: darwin, runner: macos-latest, run: true }
@@ -67,44 +129,35 @@ jobs:
 
           # Windows
           - { platform: aarch64-pc-windows-msvc, os: windows, runner: windows-latest, run: false }
-          #- { platform: i586-pc-windows-msvc, os: windows, runner: windows-latest, run: true } # Incompatible Ring: no SSE
           - { platform: i686-pc-windows-msvc, os: windows, runner: windows-latest, run: true }
           - { platform: x86_64-pc-windows-msvc, os: windows, runner: windows-latest, run: true }
-        toolchain:
-          - stable
-          - nightly
     runs-on: ${{ matrix.target.runner }}
+    timeout-minutes: 30
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
-      - uses: taiki-e/install-action@v2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          tool: protoc,sccache
+          persist-credentials: false
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: protoc
       - name: Install toolchain
-        if: ${{ !contains(matrix.toolchain, 'nightly') }}
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           targets: ${{ matrix.target.platform }}
-          toolchain: ${{ matrix.toolchain }}
-          components: rust-src,rust-docs,rustfmt,clippy
-      - name: Install toolchain (with miri)
-        if: contains(matrix.toolchain, 'nightly')
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target.platform }}
-          toolchain: ${{ matrix.toolchain }}
-          components: rust-src,rust-docs,rustfmt,clippy,miri
+          toolchain: stable
+          components: clippy
       - name: Install cross-compilation tools
-        uses: taiki-e/setup-cross-toolchain-action@v1
+        uses: taiki-e/setup-cross-toolchain-action@926f9eb3af2b3f41b71e29cebb5615c3114be767 # v1.44.0
         with:
-          target: ${{ matrix.target.platform }}
+          target: ${{ matrix.target.cross || matrix.target.platform }}
       - name: Install terraform
         if: matrix.target.run
-        uses: hashicorp/setup-terraform@v3
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
       - name: Setup Cache
-        uses: Swatinem/rust-cache@v2.7.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: "build-${{ matrix.toolchain }}-${{ matrix.target.platform }}"
+          shared-key: "build-stable-${{ matrix.target.platform }}"
       - name: Build
         run: |
           cargo build --all --locked
@@ -119,10 +172,6 @@ jobs:
         if: matrix.target.run
         run: |
           cargo test --all --locked --release
-      - name: Test Miri
-        if: contains(matrix.toolchain, 'nightly')
-        run: |
-          cargo miri test --all --locked
       - name: Test Examples
         if: matrix.target.run
         shell: bash
@@ -137,9 +186,54 @@ jobs:
               terraform destroy -auto-approve
             )
           done
-      - name: Format
-        run: |
-          cargo fmt --all --check
       - name: Clippy
         run: |
           cargo clippy --all --no-deps -- -Dwarnings -Dunused-crate-dependencies
+  miri:
+    name: Miri (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # Miri finds layout and byte-order bugs, so it runs once for each
+        # combination of pointer width and endianness. These are also the only
+        # jobs on nightly, so they build and test there too.
+        target:
+          - x86_64-unknown-linux-musl # 64-bit, little-endian
+          - i686-unknown-linux-musl # 32-bit, little-endian
+          - s390x-unknown-linux-gnu # 64-bit, big-endian
+          - powerpc-unknown-linux-gnu # 32-bit, big-endian
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: protoc
+      - name: Install toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          targets: ${{ matrix.target }}
+          toolchain: nightly
+          components: rust-src,miri
+      - name: Install cross-compilation tools
+        uses: taiki-e/setup-cross-toolchain-action@926f9eb3af2b3f41b71e29cebb5615c3114be767 # v1.44.0
+        with:
+          target: ${{ matrix.target }}
+      - name: Setup Cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: "build-nightly-${{ matrix.target }}"
+      - name: Build
+        run: |
+          cargo build --all --examples --locked
+      - name: Test
+        run: |
+          cargo test --all --locked
+      - name: Test Miri
+        run: |
+          cargo miri test --all --locked
