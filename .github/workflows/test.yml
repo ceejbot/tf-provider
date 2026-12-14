@@ -17,6 +17,41 @@ jobs:
     steps:
       - name: Dump Github context
         uses: crazy-max/ghaction-dump-context@4d9eeaf15dd59aa4346919ea84a84ccf514b4db8 # v3.1.0
+  msrv:
+    name: Minimum Rust Version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: protoc
+      # Read from Cargo.toml so the declared version and the tested one cannot drift apart.
+      - name: Read rust-version
+        id: msrv
+        run: |
+          set -ex
+          version="$(sed -n 's/^rust-version\s*=\s*"\(.*\)"\s*$/\1/p' Cargo.toml)"
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Install toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: ${{ steps.msrv.outputs.version }}
+      - name: Setup Cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: "msrv"
+      - name: Build
+        run: |
+          cargo build --all --examples --locked
+      - name: Test
+        run: |
+          cargo test --all --locked
   build-and-release:
     name: Build and Test
     permissions:
