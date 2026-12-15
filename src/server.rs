@@ -25,12 +25,10 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Result, anyhow};
 use base64::Engine;
 use futures::TryFutureExt;
-use rcgen::{BasicConstraints, IsCa};
-use time::ext::NumericalDuration;
+use tokio::net::TcpListener;
 use tokio::try_join;
 use tokio_stream::wrappers::TcpListenerStream;
 use tokio_util::sync::CancellationToken;
-use tonic::transport::{Identity, ServerTlsConfig};
 use tower_http::trace::TraceLayer;
 
 use crate::function::DynamicFunction;
@@ -44,6 +42,7 @@ use crate::data_source::DynamicDataSource;
 use crate::plugin::GrpcIo;
 use crate::provider::DynamicProvider;
 use crate::resource::DynamicResource;
+use crate::tls::ServerTls;
 use crate::{Diagnostics, schema::Schema};
 
 const CORE_PROTOCOL_VERSION: u8 = 1;
@@ -165,6 +164,12 @@ impl Server {
 /// * `name` - Name of the provider to serve
 /// * `provider` - Provider to be served
 ///
+/// # Runtime
+///
+/// The future must run on a Tokio runtime with the I/O and time drivers
+/// enabled, as `#[tokio::main]` provides. TLS handshakes are timed, and
+/// without the time driver the first one panics.
+///
 /// # Cancel Safety
 ///
 /// It is not safe to cancel the output future
@@ -182,6 +187,12 @@ pub async fn serve<U: ToString, V: DynamicProvider>(name: U, provider: V) -> Res
 /// * `name` - Name of the provider to serve
 /// * `provider` - Provider to be served
 ///
+/// # Runtime
+///
+/// The future must run on a Tokio runtime with the I/O and time drivers
+/// enabled, as `#[tokio::main]` provides. TLS handshakes are timed, and
+/// without the time driver the first one panics.
+///
 /// # Cancel Safety
 ///
 /// It is not safe to cancel the output future
@@ -192,7 +203,7 @@ pub async fn serve<U: ToString, V: DynamicProvider>(name: U, provider: V) -> Res
 pub async fn serve_dynamic(name: String, provider: Box<dyn DynamicProvider>) -> Result<()> {
     let server = Arc::new(Server::new(name, provider));
     let addrs = SockAddrIter::new()?;
-    let (tcp_stream, endpoint) = listen(addrs)?;
+    let (listener, endpoint) = listen(addrs)?;
 
     if let Ok(path) = env::var("PLUGIN_LOG_FILE") {
         let log_file = File::create(path)?;
@@ -203,16 +214,35 @@ pub async fn serve_dynamic(name: String, provider: Box<dyn DynamicProvider>) -> 
             .init();
     }
 
-    let tls_config = TlsConfig::new()?;
+    let tls = ServerTls::from_env()?;
+    let certificate = tls
+        .as_ref()
+        .map(|tls| tls.certificate_der().to_vec())
+        .unwrap_or_default();
 
-    let serve = tls_config
-        .builder()?
+    let router = tonic::transport::Server::builder()
         .layer(TraceLayer::new_for_grpc())
         .add_service(GrpcBrokerServer::new(server.clone()))
         .add_service(GrpcControllerServer::new(server.clone()))
         .add_service(GrpcStdioServer::new(server.clone()))
-        .add_service(ProviderServer::new(server.clone()))
-        .serve_with_incoming_shutdown(tcp_stream, server.cancellation_token.cancelled());
+        .add_service(ProviderServer::new(server.clone()));
+    let shutdown = server.cancellation_token.cancelled();
+
+    // TLS is terminated before tonic sees a connection; see the `tls` module.
+    let serve = async {
+        match tls {
+            Some(tls) => {
+                router
+                    .serve_with_incoming_shutdown(tls.incoming(listener), shutdown)
+                    .await
+            }
+            None => {
+                router
+                    .serve_with_incoming_shutdown(TcpListenerStream::new(listener), shutdown)
+                    .await
+            }
+        }
+    };
 
     async fn info(endpoint: &str, der: &[u8]) -> Result<()> {
         println!(
@@ -224,10 +254,7 @@ pub async fn serve_dynamic(name: String, provider: Box<dyn DynamicProvider>) -> 
         Ok(())
     }
 
-    try_join!(
-        serve.map_err(|e| anyhow!(e)),
-        info(&endpoint, tls_config.cert.as_slice()),
-    )?;
+    try_join!(serve.map_err(|e| anyhow!(e)), info(&endpoint, &certificate),)?;
 
     Ok(())
 }
@@ -286,83 +313,10 @@ impl std::net::ToSocketAddrs for SockAddrIter {
     }
 }
 
-fn listen(addrs: SockAddrIter) -> Result<(TcpListenerStream, String)> {
+fn listen(addrs: SockAddrIter) -> Result<(TcpListener, String)> {
     let listener = std::net::TcpListener::bind(addrs)?;
     listener.set_nonblocking(true)?;
     let endpoint = listener.local_addr()?.to_string();
-    let listener = tokio::net::TcpListener::from_std(listener)?;
-    Ok((TcpListenerStream::new(listener), endpoint))
-}
-
-struct TlsConfig {
-    server: Option<ServerTlsConfig>,
-    cert: Vec<u8>,
-}
-
-impl TlsConfig {
-    fn new() -> Result<Self> {
-        let env_cert = env::var("PLUGIN_CLIENT_CERT").unwrap_or_default();
-        if env_cert.is_empty() {
-            return Ok(Self {
-                server: None,
-                cert: Default::default(),
-            });
-        }
-
-        // tonic builds its rustls config from the process-wide crypto
-        // provider. When a provider binary's other dependencies also enable
-        // rustls's `ring` feature, rustls cannot choose between the two and
-        // panics. Installing ours settles it. An `Err` means the binary
-        // already installed one, and that choice stands.
-        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-
-        // Terraform asks for TLS by passing its client certificate, which is
-        // self-signed with `CA:true`. rustls-webpki refuses a CA certificate
-        // presented as a leaf, so requesting client authentication would fail
-        // every handshake. The server presents its own certificate and does
-        // not authenticate the client.
-
-        // Parameters to generate the server certificate
-        let mut cp = rcgen::CertificateParams::new(["localhost".to_string()])?;
-        cp.not_before = time::OffsetDateTime::now_utc().saturating_sub(30.seconds());
-        cp.not_after = time::OffsetDateTime::now_utc().saturating_add((30 * 365).days());
-        let mut dn = rcgen::DistinguishedName::new();
-        dn.push(rcgen::DnType::OrganizationName, "Hashicorp");
-        dn.push(rcgen::DnType::CommonName, "localhost");
-        cp.distinguished_name = dn;
-        cp.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-        cp.key_usages = vec![
-            rcgen::KeyUsagePurpose::DigitalSignature,
-            rcgen::KeyUsagePurpose::KeyEncipherment,
-            rcgen::KeyUsagePurpose::KeyAgreement,
-            rcgen::KeyUsagePurpose::KeyCertSign,
-        ];
-        cp.extended_key_usages = vec![
-            rcgen::ExtendedKeyUsagePurpose::ClientAuth,
-            rcgen::ExtendedKeyUsagePurpose::ServerAuth,
-        ];
-        cp.key_identifier_method = rcgen::KeyIdMethod::Sha512;
-
-        // Generate the server certificate and its keys
-        let keypair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384)?;
-        let server_cert = cp.self_signed(&keypair)?;
-
-        let tls_config = ServerTlsConfig::new().identity(Identity::from_pem(
-            server_cert.pem(),
-            keypair.serialize_pem(),
-        ));
-
-        Ok(Self {
-            server: Some(tls_config),
-            cert: server_cert.der().to_vec(),
-        })
-    }
-
-    fn builder(&self) -> Result<tonic::transport::server::Server> {
-        if let Some(tls_config) = &self.server {
-            Ok(tonic::transport::server::Server::builder().tls_config(tls_config.clone())?)
-        } else {
-            Ok(tonic::transport::server::Server::builder())
-        }
-    }
+    let listener = TcpListener::from_std(listener)?;
+    Ok((listener, endpoint))
 }
