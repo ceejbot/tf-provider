@@ -164,6 +164,12 @@ impl Server {
 /// * `name` - Name of the provider to serve
 /// * `provider` - Provider to be served
 ///
+/// # Runtime
+///
+/// The future must run on a Tokio runtime with the I/O and time drivers
+/// enabled, as `#[tokio::main]` provides. TLS handshakes are timed, and
+/// without the time driver the first one panics.
+///
 /// # Cancel Safety
 ///
 /// It is not safe to cancel the output future
@@ -180,6 +186,12 @@ pub async fn serve<U: ToString, V: DynamicProvider>(name: U, provider: V) -> Res
 ///
 /// * `name` - Name of the provider to serve
 /// * `provider` - Provider to be served
+///
+/// # Runtime
+///
+/// The future must run on a Tokio runtime with the I/O and time drivers
+/// enabled, as `#[tokio::main]` provides. TLS handshakes are timed, and
+/// without the time driver the first one panics.
 ///
 /// # Cancel Safety
 ///

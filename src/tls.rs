@@ -24,6 +24,7 @@
 //! rustls-webpki, which refuses Terraform's certificate: a self-signed CA
 //! certificate presented as a leaf.
 
+use std::convert::Infallible;
 use std::env::{self, VarError};
 use std::io;
 use std::net::SocketAddr;
@@ -49,6 +50,11 @@ use tokio_rustls::server::TlsStream;
 
 /// How long a client may take to finish its TLS handshake.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How many clients may be in a TLS handshake at once. Terraform opens one
+/// connection; the rest wait in the kernel's backlog, where they cost this
+/// process nothing.
+const MAX_HANDSHAKES: usize = 32;
 
 /// gRPC runs over HTTP/2, and a TLS client selects it through ALPN.
 const ALPN_H2: &[u8] = b"h2";
@@ -110,15 +116,17 @@ impl ServerTls {
     }
 
     /// Accepts connections from `listener` and yields each one whose client
-    /// authenticates itself.
+    /// authenticates itself. The stream never ends.
     ///
-    /// A connection whose handshake fails is yielded as an `Err`. The stream
-    /// itself never ends.
+    /// A client that is refused is logged and goes no further. The item is a
+    /// `Result` because tonic asks for one; it is never an `Err`, so what
+    /// tonic does on an error cannot let one client end the server.
     pub(crate) fn incoming(
         self,
         listener: TcpListener,
-    ) -> impl Stream<Item = io::Result<TlsStream<TcpStream>>> {
-        accept_loop(self.acceptor, listener, HANDSHAKE_TIMEOUT)
+    ) -> impl Stream<Item = Result<TlsStream<TcpStream>, Infallible>> {
+        accept_loop(self.acceptor, listener, HANDSHAKE_TIMEOUT, MAX_HANDSHAKES)
+            .filter_map(|connection| std::future::ready(connection.ok().map(Ok)))
     }
 }
 
@@ -235,23 +243,31 @@ fn generate_identity(
     Ok((certificate.der().clone(), key.into()))
 }
 
+/// Yields the outcome of every handshake, and every listener error.
+///
 /// Handshakes run concurrently, each bounded by `handshake_timeout`, so a
-/// client that connects and then stalls delays nobody else.
+/// client that connects and then stalls delays nobody else. At most
+/// `max_handshakes` run at once, so clients that have yet to authenticate
+/// hold a bounded share of this process's memory and file descriptors.
 fn accept_loop(
     acceptor: TlsAcceptor,
     listener: TcpListener,
     handshake_timeout: Duration,
+    max_handshakes: usize,
 ) -> impl Stream<Item = io::Result<TlsStream<TcpStream>>> {
     async_stream::stream! {
         let mut handshakes = FuturesUnordered::new();
         loop {
             let connection = tokio::select! {
-                accepted = listener.accept() => match accepted {
+                accepted = listener.accept(), if handshakes.len() < max_handshakes => match accepted {
                     Ok((tcp, peer)) => {
                         handshakes.push(handshake(acceptor.clone(), tcp, peer, handshake_timeout));
                         continue;
                     }
-                    Err(error) => Err(error),
+                    Err(error) => {
+                        tracing::warn!(%error, "accepting a connection failed");
+                        Err(error)
+                    }
                 },
                 // With no handshake in flight this arm is disabled and the
                 // loop waits on the listener alone.
@@ -394,6 +410,34 @@ mod tests {
         }
     }
 
+    /// A client that trusts the server whose certificate is `server` and no
+    /// other. `presents` is the client's certificate and signing key, if it
+    /// has any.
+    fn connector(
+        server: &CertificateDer<'static>,
+        version: &'static SupportedProtocolVersion,
+        presents: Option<CertifiedKey>,
+    ) -> TlsConnector {
+        let provider = provider();
+        let verifier = ExpectedServerVerifier {
+            expected: server.clone(),
+            algorithms: provider.signature_verification_algorithms,
+        };
+        let config = ClientConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[version])
+            .unwrap()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(verifier));
+        let mut config = match presents {
+            Some(presents) => {
+                config.with_client_cert_resolver(Arc::new(SingleCertAndKey::from(presents)))
+            }
+            None => config.with_no_client_auth(),
+        };
+        config.alpn_protocols = vec![ALPN_H2.to_vec()];
+        TlsConnector::from(Arc::new(config))
+    }
+
     /// A server that expects the certificates in `client_cert_pem`, listening
     /// on a loopback port.
     struct TestServer {
@@ -404,46 +448,36 @@ mod tests {
 
     impl TestServer {
         async fn expecting(client_cert_pem: &str) -> Self {
-            Self::with_handshake_timeout(client_cert_pem, HANDSHAKE_TIMEOUT).await
+            Self::with_limits(client_cert_pem, HANDSHAKE_TIMEOUT, MAX_HANDSHAKES).await
         }
 
-        async fn with_handshake_timeout(client_cert_pem: &str, timeout: Duration) -> Self {
+        /// A server with limits in place of the production ones.
+        async fn with_limits(
+            client_cert_pem: &str,
+            handshake_timeout: Duration,
+            max_handshakes: usize,
+        ) -> Self {
             let tls = ServerTls::new(client_cert_pem).unwrap();
             let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
             Self {
                 addr: listener.local_addr().unwrap(),
                 certificate: tls.certificate.clone(),
-                incoming: Box::pin(accept_loop(tls.acceptor, listener, timeout)),
+                incoming: Box::pin(accept_loop(
+                    tls.acceptor,
+                    listener,
+                    handshake_timeout,
+                    max_handshakes,
+                )),
             }
         }
 
-        /// A client that trusts this server alone. `presents` is the client's
-        /// certificate and signing key, if it has any.
         fn connector(
             &self,
             version: &'static SupportedProtocolVersion,
             presents: Option<CertifiedKey>,
         ) -> TlsConnector {
-            let provider = provider();
-            let verifier = ExpectedServerVerifier {
-                expected: self.certificate.clone(),
-                algorithms: provider.signature_verification_algorithms,
-            };
-            let config = ClientConfig::builder_with_provider(provider)
-                .with_protocol_versions(&[version])
-                .unwrap()
-                .dangerous()
-                .with_custom_certificate_verifier(Arc::new(verifier));
-            let mut config = match presents {
-                Some(presents) => {
-                    config.with_client_cert_resolver(Arc::new(SingleCertAndKey::from(presents)))
-                }
-                None => config.with_no_client_auth(),
-            };
-            config.alpn_protocols = vec![ALPN_H2.to_vec()];
-            TlsConnector::from(Arc::new(config))
+            connector(&self.certificate, version, presents)
         }
-
         /// Runs one handshake to its end on both sides and returns what each
         /// side saw.
         ///
@@ -678,8 +712,12 @@ mod tests {
     #[cfg_attr(miri, ignore = "Miri cannot run aws-lc")]
     async fn a_stalled_handshake_times_out() {
         let (certificate, _) = terraform_identity();
-        let mut server =
-            TestServer::with_handshake_timeout(&pem(&certificate), Duration::from_millis(50)).await;
+        let mut server = TestServer::with_limits(
+            &pem(&certificate),
+            Duration::from_millis(50),
+            MAX_HANDSHAKES,
+        )
+        .await;
 
         let _stalled = TcpStream::connect(server.addr).await.unwrap();
 
@@ -689,5 +727,77 @@ mod tests {
             .expect("the stream never ends")
             .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[tokio::test]
+    #[cfg_attr(miri, ignore = "Miri cannot run aws-lc")]
+    async fn admits_no_more_handshakes_than_its_limit() {
+        let (certificate, key) = terraform_identity();
+        let mut server =
+            TestServer::with_limits(&pem(&certificate), Duration::from_millis(200), 1).await;
+
+        // Takes the only place, then never sends a byte.
+        let _stalled = TcpStream::connect(server.addr).await.unwrap();
+
+        let connector = server.connector(&TLS13, Some(presenting(&certificate, &key)));
+        let addr = server.addr;
+        let client_side = async {
+            let tcp = TcpStream::connect(addr).await?;
+            let name = ServerName::try_from("localhost").unwrap();
+            connector.connect(name, tcp).await
+        };
+        let server_side = async {
+            let first = server.incoming.next().await.expect("the stream never ends");
+            let second = server.incoming.next().await.expect("the stream never ends");
+            (first, second)
+        };
+        let both = async { tokio::join!(client_side, server_side) };
+        let (client_side, (first, second)) = tokio::time::timeout(PROMPT, both)
+            .await
+            .expect("both handshakes should finish promptly");
+
+        // The second client waited its turn: the stalled one was given up on
+        // before the server began with it.
+        assert_eq!(first.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        second.unwrap();
+        client_side.unwrap();
+    }
+
+    #[tokio::test]
+    #[cfg_attr(miri, ignore = "Miri cannot run aws-lc")]
+    async fn hands_over_only_authenticated_connections() {
+        let (certificate, key) = terraform_identity();
+        let tls = ServerTls::new(&pem(&certificate)).unwrap();
+        let server_certificate = tls.certificate.clone();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut incoming = std::pin::pin!(tls.incoming(listener));
+
+        let refused = connector(&server_certificate, &TLS13, None);
+        let accepted = connector(
+            &server_certificate,
+            &TLS13,
+            Some(presenting(&certificate, &key)),
+        );
+        let clients = async {
+            let name = ServerName::try_from("localhost").unwrap();
+            let tcp = TcpStream::connect(addr).await.unwrap();
+            // A TLS 1.3 client is refused only after its own handshake ends.
+            let _refused = refused.connect(name.clone(), tcp).await.unwrap();
+            let tcp = TcpStream::connect(addr).await.unwrap();
+            accepted.connect(name, tcp).await.unwrap()
+        };
+        let both = async { tokio::join!(clients, incoming.next()) };
+        let (_client, first) = tokio::time::timeout(PROMPT, both)
+            .await
+            .expect("both handshakes should finish promptly");
+
+        // The refused client came first and is not what the stream yields.
+        let Ok(first) = first.expect("the stream never ends");
+        let (_, connection) = first.get_ref();
+        assert_eq!(
+            connection.peer_certificates(),
+            Some(std::slice::from_ref(&certificate))
+        );
     }
 }
