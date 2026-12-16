@@ -267,6 +267,82 @@ pub trait Resource: Send + Sync {
     ///
     /// Because the schema of the resource might have changed,
     /// the prior state must be deserialized explicitely.
+    ///
+    /// # Examples
+    ///
+    /// Version 1 of this resource stored a disk's size as a string, and
+    /// version 2 stores a number. `upgrade` decodes the old shape and returns
+    /// the new one:
+    ///
+    /// ```
+    /// use serde::{Deserialize, Serialize};
+    /// use tf_provider::value::{Value, ValueEmpty, ValueNumber};
+    /// use tf_provider::{Diagnostics, RawValue, Resource};
+    /// # use tf_provider::AttributePath;
+    /// # use tf_provider::schema::Schema;
+    ///
+    /// #[derive(Serialize, Deserialize)]
+    /// struct Disk {
+    ///     size: ValueNumber,
+    /// }
+    ///
+    /// /// The state as version 1 of the schema stored it.
+    /// #[derive(Serialize, Deserialize)]
+    /// struct DiskV1 {
+    ///     size: Value<String>,
+    /// }
+    ///
+    /// struct DiskResource;
+    ///
+    /// #[async_trait::async_trait]
+    /// impl Resource for DiskResource {
+    ///     type State<'a> = Disk;
+    ///     type PrivateState<'a> = ValueEmpty;
+    ///     type ProviderMetaState<'a> = ValueEmpty;
+    ///
+    ///     async fn upgrade<'a>(
+    ///         &self,
+    ///         diags: &mut Diagnostics,
+    ///         version: i64,
+    ///         prior_state: RawValue,
+    ///     ) -> Option<Self::State<'a>> {
+    ///         if version != 1 {
+    ///             diags.root_error_short(format!("Cannot upgrade from version {version}"));
+    ///             return None;
+    ///         }
+    ///         let old: DiskV1 = prior_state.deserialize(diags)?;
+    ///         let size = match old.size {
+    ///             Value::Value(text) => match text.parse::<i64>() {
+    ///                 Ok(size) => Value::Value(size),
+    ///                 Err(err) => {
+    ///                     diags.root_error("The stored size is not a number", err.to_string());
+    ///                     return None;
+    ///                 }
+    ///             },
+    ///             Value::Null => Value::Null,
+    ///             Value::Unknown => Value::Unknown,
+    ///         };
+    ///         Some(Disk { size })
+    ///     }
+    ///
+    ///     // schema, read, plan_*, create, update, and destroy as usual
+    /// #   fn schema(&self, _: &mut Diagnostics) -> Option<Schema> { unimplemented!() }
+    /// #   async fn read<'a>(&self, _: &mut Diagnostics, _: Self::State<'a>, _: Self::PrivateState<'a>, _: Self::ProviderMetaState<'a>) -> Option<(Self::State<'a>, Self::PrivateState<'a>)> { unimplemented!() }
+    /// #   async fn plan_create<'a>(&self, _: &mut Diagnostics, _: Self::State<'a>, _: Self::State<'a>, _: Self::ProviderMetaState<'a>) -> Option<(Self::State<'a>, Self::PrivateState<'a>)> { unimplemented!() }
+    /// #   async fn plan_update<'a>(&self, _: &mut Diagnostics, _: Self::State<'a>, _: Self::State<'a>, _: Self::State<'a>, _: Self::PrivateState<'a>, _: Self::ProviderMetaState<'a>) -> Option<(Self::State<'a>, Self::PrivateState<'a>, Vec<AttributePath>)> { unimplemented!() }
+    /// #   async fn plan_destroy<'a>(&self, _: &mut Diagnostics, _: Self::State<'a>, _: Self::PrivateState<'a>, _: Self::ProviderMetaState<'a>) -> Option<Self::PrivateState<'a>> { unimplemented!() }
+    /// #   async fn create<'a>(&self, _: &mut Diagnostics, _: Self::State<'a>, _: Self::State<'a>, _: Self::PrivateState<'a>, _: Self::ProviderMetaState<'a>) -> Option<(Self::State<'a>, Self::PrivateState<'a>)> { unimplemented!() }
+    /// #   async fn update<'a>(&self, _: &mut Diagnostics, _: Self::State<'a>, _: Self::State<'a>, _: Self::State<'a>, _: Self::PrivateState<'a>, _: Self::ProviderMetaState<'a>) -> Option<(Self::State<'a>, Self::PrivateState<'a>)> { unimplemented!() }
+    /// #   async fn destroy<'a>(&self, _: &mut Diagnostics, _: Self::State<'a>, _: Self::PrivateState<'a>, _: Self::ProviderMetaState<'a>) -> Option<()> { unimplemented!() }
+    /// }
+    /// #
+    /// # let mut diags = Diagnostics::default();
+    /// # let stored = DiskV1 { size: Value::Value("20".to_string()) };
+    /// # let stored = RawValue::serialize(&mut diags, &stored).unwrap();
+    /// # let upgraded = futures::executor::block_on(DiskResource.upgrade(&mut diags, 1, stored)).unwrap();
+    /// # assert!(matches!(upgraded.size, Value::Value(20)));
+    /// # assert!(diags.errors.is_empty());
+    /// ```
     async fn upgrade<'a>(
         &self,
         diags: &mut Diagnostics,

@@ -19,7 +19,17 @@
 use crate::{diagnostics::Diagnostics, tfplugin6};
 use serde::{Deserialize, Serialize};
 
-/// Encode a dynamic value with either Message Pack or JSON encoding
+/// A value as Terraform sent it, still encoded as Message Pack or JSON
+///
+/// The typed traits decode and encode values for you, so most providers never
+/// name this type. An author meets it in two places:
+///
+/// - [`Resource::upgrade`](crate::Resource::upgrade) receives the prior state
+///   as a `RawValue`. That state was written under an older schema, so only
+///   the author knows which shape to [`deserialize`](Self::deserialize) it into.
+/// - The `Dynamic*` traits, such as [`DynamicResource`](crate::DynamicResource),
+///   take and return `RawValue` everywhere. They are for a provider that does
+///   its own decoding, for instance when its schema is not known at compile time.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum RawValue {
     /// Message Pack encoded value
