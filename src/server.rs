@@ -63,42 +63,39 @@ pub(crate) struct Server {
 
 impl Server {
     pub fn new(provider_name: String, provider: Box<dyn DynamicProvider>) -> Self {
+        // A `None` from the provider is an error even when the provider
+        // recorded no diagnostic, so each one is noted and reported below.
+        fn noted<T>(value: Option<T>, has_errors: &mut bool) -> Option<T> {
+            *has_errors |= value.is_none();
+            value
+        }
+
         let mut diags = Default::default();
         let mut has_errors = false;
-        let mut set_error = || {
-            has_errors = true;
-            None
-        };
-        let schema = provider.schema(&mut diags).or_else(&mut set_error);
-        let meta_schema = provider.meta_schema(&mut diags).or_else(&mut set_error);
-        let resources = provider
-            .get_resources(&mut diags)
+        let schema = noted(provider.schema(&mut diags), &mut has_errors);
+        let meta_schema = noted(provider.meta_schema(&mut diags), &mut has_errors);
+        let resources = noted(provider.get_resources(&mut diags), &mut has_errors)
             .unwrap_or_default()
             .into_iter()
             .filter_map(|(name, resource)| {
-                let schema = resource.schema(&mut diags).or_else(&mut set_error)?;
+                let schema = noted(resource.schema(&mut diags), &mut has_errors)?;
                 Some((format!("{}_{}", provider_name, name), (resource, schema)))
             })
             .collect();
-        let data_sources = provider
-            .get_data_sources(&mut diags)
+        let data_sources = noted(provider.get_data_sources(&mut diags), &mut has_errors)
             .unwrap_or_default()
             .into_iter()
             .filter_map(|(name, data_source)| {
-                let schema = data_source.schema(&mut diags).or_else(&mut set_error)?;
+                let schema = noted(data_source.schema(&mut diags), &mut has_errors)?;
                 Some((format!("{}_{}", provider_name, name), (data_source, schema)))
             })
             .collect();
-        let functions = provider
-            .get_functions(&mut diags)
+        let functions = noted(provider.get_functions(&mut diags), &mut has_errors)
             .unwrap_or_default()
             .into_iter()
-            .filter_map(|(name, function)| match function.schema(&mut diags) {
-                Some(schema) => Some((name, (function, schema))),
-                None => {
-                    has_errors = true;
-                    None
-                }
+            .filter_map(|(name, function)| {
+                let schema = noted(function.schema(&mut diags), &mut has_errors)?;
+                Some((name, (function, schema)))
             })
             .collect();
 

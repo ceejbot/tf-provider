@@ -292,21 +292,15 @@ impl tf::provider_server::Provider for Arc<Server> {
                         )
                         .await
                 }
-                (false, true, true) => {
-                    let planned_private = resource
-                        .plan_destroy(
-                            &mut diags,
-                            prior_state,
-                            request.prior_private,
-                            provider_meta_state.into(),
-                        )
-                        .await;
-                    Some((
-                        Default::default(),
-                        planned_private.unwrap_or_default(),
-                        vec![],
-                    ))
-                }
+                (false, true, true) => resource
+                    .plan_destroy(
+                        &mut diags,
+                        prior_state,
+                        request.prior_private,
+                        provider_meta_state.into(),
+                    )
+                    .await
+                    .map(|planned_private| (RawValue::default(), planned_private, vec![])),
                 (true, false, false) => {
                     if let Some((state, private_state)) = resource
                         .plan_create(
@@ -389,17 +383,15 @@ impl tf::provider_server::Provider for Arc<Server> {
                         )
                         .await
                 }
-                (false, true, true) => {
-                    resource
-                        .destroy(
-                            &mut diags,
-                            prior_state,
-                            request.planned_private,
-                            provider_meta_state.into(),
-                        )
-                        .await;
-                    Some((Default::default(), vec![]))
-                }
+                (false, true, true) => resource
+                    .destroy(
+                        &mut diags,
+                        prior_state,
+                        request.planned_private,
+                        provider_meta_state.into(),
+                    )
+                    .await
+                    .map(|()| (RawValue::default(), vec![])),
                 (true, false, false) => {
                     resource
                         .create(
@@ -611,5 +603,372 @@ impl tf::provider_server::Provider for Arc<Server> {
         Ok(tonic::Response::new(tf::stop_provider::Response {
             error: "".to_string(),
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use async_trait::async_trait;
+
+    use super::*;
+    use crate::attribute_path::AttributePath;
+    use crate::data_source::DynamicDataSource;
+    use crate::function::DynamicFunction;
+    use crate::provider::DynamicProvider;
+    use crate::resource::DynamicResource;
+    use crate::schema::Schema;
+    use crate::tfplugin6::provider_server::Provider as _;
+
+    const NULL: &[u8] = &[0xc0];
+    const EMPTY_OBJECT: &[u8] = &[0x80];
+    const PLANNED_PRIVATE: &[u8] = &[7];
+    const BACKEND_ERROR: &str = "the backend refused";
+
+    /// How a scripted provider method ends.
+    #[derive(Clone, Copy, Default)]
+    enum Outcome {
+        #[default]
+        Succeeds,
+        ReturnsNone,
+        RecordsAnError,
+    }
+
+    impl Outcome {
+        fn play<T>(self, diags: &mut Diagnostics, value: T) -> Option<T> {
+            match self {
+                Outcome::Succeeds => Some(value),
+                Outcome::ReturnsNone => None,
+                Outcome::RecordsAnError => {
+                    diags.root_error_short(BACKEND_ERROR);
+                    None
+                }
+            }
+        }
+    }
+
+    /// The outcome of each provider method a test can script. Everything
+    /// succeeds unless the test says otherwise.
+    #[derive(Clone, Copy, Default)]
+    struct Script {
+        get_resources: Outcome,
+        get_data_sources: Outcome,
+        get_functions: Outcome,
+        plan_destroy: Outcome,
+        destroy: Outcome,
+    }
+
+    fn empty_schema() -> Schema {
+        Schema {
+            version: 1,
+            block: Default::default(),
+        }
+    }
+
+    /// A resource that follows the script. The operations the script does
+    /// not cover panic, so a handler that dispatches a request to the wrong
+    /// one fails the test.
+    struct ScriptedResource(Script);
+
+    #[async_trait]
+    impl DynamicResource for ScriptedResource {
+        fn schema(&self, _diags: &mut Diagnostics) -> Option<Schema> {
+            Some(empty_schema())
+        }
+
+        async fn read(
+            &self,
+            _diags: &mut Diagnostics,
+            _state: RawValue,
+            _private_state: Vec<u8>,
+            _provider_meta_state: RawValue,
+        ) -> Option<(RawValue, Vec<u8>)> {
+            unimplemented!("read is not scripted")
+        }
+
+        async fn plan_create(
+            &self,
+            _diags: &mut Diagnostics,
+            _proposed_state: RawValue,
+            _config_state: RawValue,
+            _provider_meta_state: RawValue,
+        ) -> Option<(RawValue, Vec<u8>)> {
+            unimplemented!("plan_create is not scripted")
+        }
+
+        async fn plan_update(
+            &self,
+            _diags: &mut Diagnostics,
+            _prior_state: RawValue,
+            _proposed_state: RawValue,
+            _config_state: RawValue,
+            _prior_private_state: Vec<u8>,
+            _provider_meta_state: RawValue,
+        ) -> Option<(RawValue, Vec<u8>, Vec<AttributePath>)> {
+            unimplemented!("plan_update is not scripted")
+        }
+
+        async fn plan_destroy(
+            &self,
+            diags: &mut Diagnostics,
+            _prior_state: RawValue,
+            _prior_private_state: Vec<u8>,
+            _provider_meta_state: RawValue,
+        ) -> Option<Vec<u8>> {
+            self.0.plan_destroy.play(diags, PLANNED_PRIVATE.to_vec())
+        }
+
+        async fn create(
+            &self,
+            _diags: &mut Diagnostics,
+            _planned_state: RawValue,
+            _config_state: RawValue,
+            _planned_private_state: Vec<u8>,
+            _provider_meta_state: RawValue,
+        ) -> Option<(RawValue, Vec<u8>)> {
+            unimplemented!("create is not scripted")
+        }
+
+        async fn update(
+            &self,
+            _diags: &mut Diagnostics,
+            _prior_state: RawValue,
+            _planned_state: RawValue,
+            _config_state: RawValue,
+            _planned_private_state: Vec<u8>,
+            _provider_meta_state: RawValue,
+        ) -> Option<(RawValue, Vec<u8>)> {
+            unimplemented!("update is not scripted")
+        }
+
+        async fn destroy(
+            &self,
+            diags: &mut Diagnostics,
+            _prior_state: RawValue,
+            _planned_private_state: Vec<u8>,
+            _provider_meta_state: RawValue,
+        ) -> Option<()> {
+            self.0.destroy.play(diags, ())
+        }
+    }
+
+    /// A provider with one resource, which the server names `test_thing`.
+    struct ScriptedProvider(Script);
+
+    #[async_trait]
+    impl DynamicProvider for ScriptedProvider {
+        fn schema(&self, _diags: &mut Diagnostics) -> Option<Schema> {
+            Some(empty_schema())
+        }
+
+        fn get_resources(
+            &self,
+            diags: &mut Diagnostics,
+        ) -> Option<HashMap<String, Box<dyn DynamicResource>>> {
+            let resource: Box<dyn DynamicResource> = Box::new(ScriptedResource(self.0));
+            self.0
+                .get_resources
+                .play(diags, HashMap::from([("thing".to_string(), resource)]))
+        }
+
+        fn get_data_sources(
+            &self,
+            diags: &mut Diagnostics,
+        ) -> Option<HashMap<String, Box<dyn DynamicDataSource>>> {
+            self.0.get_data_sources.play(diags, HashMap::new())
+        }
+
+        fn get_functions(
+            &self,
+            diags: &mut Diagnostics,
+        ) -> Option<HashMap<String, Box<dyn DynamicFunction>>> {
+            self.0.get_functions.play(diags, HashMap::new())
+        }
+    }
+
+    /// Builds the server Terraform would talk to, with no socket: the
+    /// handlers are methods on `Arc<Server>`, so a test calls them directly.
+    fn server(script: Script) -> Arc<Server> {
+        Arc::new(Server::new(
+            "test".to_string(),
+            Box::new(ScriptedProvider(script)),
+        ))
+    }
+
+    fn msgpack(bytes: &[u8]) -> Option<tf::DynamicValue> {
+        Some(tf::DynamicValue {
+            msgpack: bytes.to_vec(),
+            json: vec![],
+        })
+    }
+
+    fn error_summaries(diagnostics: &[tf::Diagnostic]) -> Vec<&str> {
+        diagnostics
+            .iter()
+            .filter(|diag| diag.severity == tf::diagnostic::Severity::Error as i32)
+            .map(|diag| diag.summary.as_str())
+            .collect()
+    }
+
+    async fn provider_schema(script: Script) -> tf::get_provider_schema::Response {
+        server(script)
+            .get_provider_schema(tonic::Request::new(Default::default()))
+            .await
+            .expect("the handler reports failures as diagnostics, not as a gRPC status")
+            .into_inner()
+    }
+
+    /// Terraform asks for a destroy plan by sending a prior state with a
+    /// null proposed state and a null configuration.
+    async fn plan_destroy(script: Script) -> tf::plan_resource_change::Response {
+        let request = tf::plan_resource_change::Request {
+            type_name: "test_thing".to_string(),
+            prior_state: msgpack(EMPTY_OBJECT),
+            proposed_new_state: msgpack(NULL),
+            config: msgpack(NULL),
+            provider_meta: msgpack(NULL),
+            ..Default::default()
+        };
+        server(script)
+            .plan_resource_change(tonic::Request::new(request))
+            .await
+            .expect("the handler reports failures as diagnostics, not as a gRPC status")
+            .into_inner()
+    }
+
+    /// Terraform asks for a destroy by sending a prior state with a null
+    /// planned state and a null configuration.
+    async fn apply_destroy(script: Script) -> tf::apply_resource_change::Response {
+        let request = tf::apply_resource_change::Request {
+            type_name: "test_thing".to_string(),
+            prior_state: msgpack(EMPTY_OBJECT),
+            planned_state: msgpack(NULL),
+            config: msgpack(NULL),
+            provider_meta: msgpack(NULL),
+            ..Default::default()
+        };
+        server(script)
+            .apply_resource_change(tonic::Request::new(request))
+            .await
+            .expect("the handler reports failures as diagnostics, not as a gRPC status")
+            .into_inner()
+    }
+
+    #[tokio::test]
+    async fn provider_schema_lists_the_resource_and_no_diagnostics() {
+        let response = provider_schema(Script::default()).await;
+
+        assert!(response.diagnostics.is_empty());
+        assert!(response.resource_schemas.contains_key("test_thing"));
+    }
+
+    #[tokio::test]
+    async fn get_resources_that_returns_none_is_reported_as_an_error() {
+        let response = provider_schema(Script {
+            get_resources: Outcome::ReturnsNone,
+            ..Script::default()
+        })
+        .await;
+
+        assert_eq!(error_summaries(&response.diagnostics), ["Internal error"]);
+    }
+
+    #[tokio::test]
+    async fn get_data_sources_that_returns_none_is_reported_as_an_error() {
+        let response = provider_schema(Script {
+            get_data_sources: Outcome::ReturnsNone,
+            ..Script::default()
+        })
+        .await;
+
+        assert_eq!(error_summaries(&response.diagnostics), ["Internal error"]);
+    }
+
+    #[tokio::test]
+    async fn get_functions_that_returns_none_is_reported_as_an_error() {
+        let response = provider_schema(Script {
+            get_functions: Outcome::ReturnsNone,
+            ..Script::default()
+        })
+        .await;
+
+        assert_eq!(error_summaries(&response.diagnostics), ["Internal error"]);
+    }
+
+    #[tokio::test]
+    async fn get_resources_that_records_an_error_reports_only_that_error() {
+        let response = provider_schema(Script {
+            get_resources: Outcome::RecordsAnError,
+            ..Script::default()
+        })
+        .await;
+
+        assert_eq!(error_summaries(&response.diagnostics), [BACKEND_ERROR]);
+    }
+
+    #[tokio::test]
+    async fn plan_destroy_that_succeeds_plans_a_null_state_and_keeps_its_private_state() {
+        let response = plan_destroy(Script::default()).await;
+
+        assert!(response.diagnostics.is_empty());
+        assert_eq!(response.planned_state, msgpack(NULL));
+        assert_eq!(response.planned_private, PLANNED_PRIVATE);
+    }
+
+    #[tokio::test]
+    async fn plan_destroy_that_returns_none_is_reported_as_an_error() {
+        let response = plan_destroy(Script {
+            plan_destroy: Outcome::ReturnsNone,
+            ..Script::default()
+        })
+        .await;
+
+        assert_eq!(error_summaries(&response.diagnostics), ["Internal error"]);
+        assert_eq!(response.planned_state, None);
+    }
+
+    #[tokio::test]
+    async fn plan_destroy_that_records_an_error_reports_only_that_error() {
+        let response = plan_destroy(Script {
+            plan_destroy: Outcome::RecordsAnError,
+            ..Script::default()
+        })
+        .await;
+
+        assert_eq!(error_summaries(&response.diagnostics), [BACKEND_ERROR]);
+        assert_eq!(response.planned_state, None);
+    }
+
+    #[tokio::test]
+    async fn destroy_that_succeeds_returns_a_null_state_and_no_diagnostics() {
+        let response = apply_destroy(Script::default()).await;
+
+        assert!(response.diagnostics.is_empty());
+        assert_eq!(response.new_state, msgpack(NULL));
+    }
+
+    #[tokio::test]
+    async fn destroy_that_returns_none_is_reported_as_an_error() {
+        let response = apply_destroy(Script {
+            destroy: Outcome::ReturnsNone,
+            ..Script::default()
+        })
+        .await;
+
+        assert_eq!(error_summaries(&response.diagnostics), ["Internal error"]);
+        assert_eq!(response.new_state, None);
+    }
+
+    #[tokio::test]
+    async fn destroy_that_records_an_error_reports_only_that_error() {
+        let response = apply_destroy(Script {
+            destroy: Outcome::RecordsAnError,
+            ..Script::default()
+        })
+        .await;
+
+        assert_eq!(error_summaries(&response.diagnostics), [BACKEND_ERROR]);
+        assert_eq!(response.new_state, None);
     }
 }
