@@ -222,7 +222,7 @@ pub async fn serve_dynamic(name: String, provider: Box<dyn DynamicProvider>) -> 
         .add_service(GrpcBrokerServer::new(server.clone()))
         .add_service(GrpcControllerServer::new(server.clone()))
         .add_service(GrpcStdioServer::new(server.clone()))
-        .add_service(ProviderServer::new(server.clone()));
+        .add_service(provider_service(server.clone()));
     let shutdown = server.cancellation_token.cancelled();
 
     // TLS is terminated before tonic sees a connection; see the `tls` module.
@@ -254,6 +254,20 @@ pub async fn serve_dynamic(name: String, provider: Box<dyn DynamicProvider>) -> 
     try_join!(serve.map_err(|e| anyhow!(e)), info(&endpoint, &certificate),)?;
 
     Ok(())
+}
+
+/// Largest request the provider service decodes.
+///
+/// tonic's default of 4 MiB is too small: one request carries a resource's
+/// values several times over, as prior state, planned state, and
+/// configuration. This is the receive limit of HashiCorp's own provider
+/// servers (`grpcMaxMessageSize` in terraform-plugin-go). tonic puts no
+/// limit on what the service sends.
+const MAX_DECODING_MESSAGE_SIZE: usize = 256 << 20;
+
+/// The Terraform provider service, configured as [`serve_dynamic`] serves it.
+fn provider_service(server: Arc<Server>) -> ProviderServer<Arc<Server>> {
+    ProviderServer::new(server).max_decoding_message_size(MAX_DECODING_MESSAGE_SIZE)
 }
 
 #[derive(Copy, Clone)]
@@ -316,4 +330,76 @@ fn listen(addrs: SockAddrIter) -> Result<(TcpListener, String)> {
     let endpoint = listener.local_addr()?.to_string();
     let listener = TcpListener::from_std(listener)?;
     Ok((listener, endpoint))
+}
+
+#[cfg(test)]
+mod tests {
+    use http_body_util::{BodyExt, Full};
+    use prost::Message;
+    use tonic::codegen::{Bytes, Service, http};
+
+    use super::*;
+    use crate::tfplugin6 as tf;
+
+    /// A provider whose `ValidateProviderConfig` succeeds without looking at
+    /// the configuration, so a test can send it any bytes.
+    struct EmptyProvider;
+
+    impl DynamicProvider for EmptyProvider {
+        fn schema(&self, _diags: &mut Diagnostics) -> Option<Schema> {
+            Some(Schema {
+                version: 1,
+                block: Default::default(),
+            })
+        }
+    }
+
+    /// One gRPC message as it travels in an HTTP/2 body: a byte that says
+    /// "not compressed", the length, then the message.
+    fn grpc_frame(message: &impl Message) -> Bytes {
+        let encoded = message.encode_to_vec();
+        let mut frame = Vec::with_capacity(5 + encoded.len());
+        frame.push(0);
+        frame.extend_from_slice(&(encoded.len() as u32).to_be_bytes());
+        frame.extend_from_slice(&encoded);
+        frame.into()
+    }
+
+    #[tokio::test]
+    async fn a_request_over_tonics_default_limit_is_accepted() {
+        // tonic refuses to decode a message over 4 MiB unless told otherwise.
+        const OVER_TONICS_DEFAULT: usize = 4 * 1024 * 1024 + 1;
+        let message = tf::validate_provider_config::Request {
+            config: Some(tf::DynamicValue {
+                msgpack: vec![0; OVER_TONICS_DEFAULT],
+                json: vec![],
+            }),
+        };
+        let request = http::Request::builder()
+            .method("POST")
+            .uri("/tfplugin6.Provider/ValidateProviderConfig")
+            .header("content-type", "application/grpc")
+            .header("te", "trailers")
+            .body(Full::new(grpc_frame(&message)))
+            .unwrap();
+        let server = Arc::new(Server::new("test".to_string(), Box::new(EmptyProvider)));
+
+        let response = provider_service(server).call(request).await.unwrap();
+
+        // A refused request carries its status in the headers; an answered
+        // one carries it in the trailers, after the response message.
+        let (head, body) = response.into_parts();
+        let trailers = body.collect().await.unwrap().trailers().cloned();
+        let status = head
+            .headers
+            .get("grpc-status")
+            .or_else(|| trailers.as_ref()?.get("grpc-status"))
+            .expect("a gRPC response carries a status");
+        assert_eq!(
+            status,
+            "0",
+            "grpc-message: {:?}",
+            head.headers.get("grpc-message")
+        );
+    }
 }
