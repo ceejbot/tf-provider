@@ -334,6 +334,7 @@ fn listen(addrs: SockAddrIter) -> Result<(TcpListener, String)> {
 
 #[cfg(test)]
 mod tests {
+    use futures::executor::block_on;
     use http_body_util::{BodyExt, Full};
     use prost::Message;
     use tonic::codegen::{Bytes, Service, http};
@@ -365,8 +366,8 @@ mod tests {
         frame.into()
     }
 
-    #[tokio::test]
-    async fn a_request_over_tonics_default_limit_is_accepted() {
+    #[test]
+    fn a_request_over_tonics_default_limit_is_accepted() {
         // tonic refuses to decode a message over 4 MiB unless told otherwise.
         const OVER_TONICS_DEFAULT: usize = 4 * 1024 * 1024 + 1;
         let message = tf::validate_provider_config::Request {
@@ -384,12 +385,12 @@ mod tests {
             .unwrap();
         let server = Arc::new(Server::new("test".to_string(), Box::new(EmptyProvider)));
 
-        let response = provider_service(server).call(request).await.unwrap();
+        let response = block_on(provider_service(server).call(request)).unwrap();
 
         // A refused request carries its status in the headers; an answered
         // one carries it in the trailers, after the response message.
         let (head, body) = response.into_parts();
-        let trailers = body.collect().await.unwrap().trailers().cloned();
+        let trailers = block_on(body.collect()).unwrap().trailers().cloned();
         let status = head
             .headers
             .get("grpc-status")

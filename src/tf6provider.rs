@@ -621,6 +621,11 @@ mod tests {
     use crate::schema::Schema;
     use crate::tfplugin6::provider_server::Provider as _;
 
+    // The handlers never wait on I/O, so a bare executor drives them. That
+    // keeps these tests runnable under Miri on macOS, where tokio's I/O
+    // driver cannot start.
+    use futures::executor::block_on;
+
     const NULL: &[u8] = &[0xc0];
     const EMPTY_OBJECT: &[u8] = &[0x80];
     const PLANNED_PRIVATE: &[u8] = &[7];
@@ -811,17 +816,15 @@ mod tests {
             .collect()
     }
 
-    async fn provider_schema(script: Script) -> tf::get_provider_schema::Response {
-        server(script)
-            .get_provider_schema(tonic::Request::new(Default::default()))
-            .await
+    fn provider_schema(script: Script) -> tf::get_provider_schema::Response {
+        block_on(server(script).get_provider_schema(tonic::Request::new(Default::default())))
             .expect("the handler reports failures as diagnostics, not as a gRPC status")
             .into_inner()
     }
 
     /// Terraform asks for a destroy plan by sending a prior state with a
     /// null proposed state and a null configuration.
-    async fn plan_destroy(script: Script) -> tf::plan_resource_change::Response {
+    fn plan_destroy(script: Script) -> tf::plan_resource_change::Response {
         let request = tf::plan_resource_change::Request {
             type_name: "test_thing".to_string(),
             prior_state: msgpack(EMPTY_OBJECT),
@@ -830,16 +833,14 @@ mod tests {
             provider_meta: msgpack(NULL),
             ..Default::default()
         };
-        server(script)
-            .plan_resource_change(tonic::Request::new(request))
-            .await
+        block_on(server(script).plan_resource_change(tonic::Request::new(request)))
             .expect("the handler reports failures as diagnostics, not as a gRPC status")
             .into_inner()
     }
 
     /// Terraform asks for a destroy by sending a prior state with a null
     /// planned state and a null configuration.
-    async fn apply_destroy(script: Script) -> tf::apply_resource_change::Response {
+    fn apply_destroy(script: Script) -> tf::apply_resource_change::Response {
         let request = tf::apply_resource_change::Request {
             type_name: "test_thing".to_string(),
             prior_state: msgpack(EMPTY_OBJECT),
@@ -848,125 +849,115 @@ mod tests {
             provider_meta: msgpack(NULL),
             ..Default::default()
         };
-        server(script)
-            .apply_resource_change(tonic::Request::new(request))
-            .await
+        block_on(server(script).apply_resource_change(tonic::Request::new(request)))
             .expect("the handler reports failures as diagnostics, not as a gRPC status")
             .into_inner()
     }
 
-    #[tokio::test]
-    async fn provider_schema_lists_the_resource_and_no_diagnostics() {
-        let response = provider_schema(Script::default()).await;
+    #[test]
+    fn provider_schema_lists_the_resource_and_no_diagnostics() {
+        let response = provider_schema(Script::default());
 
         assert!(response.diagnostics.is_empty());
         assert!(response.resource_schemas.contains_key("test_thing"));
     }
 
-    #[tokio::test]
-    async fn get_resources_that_returns_none_is_reported_as_an_error() {
+    #[test]
+    fn get_resources_that_returns_none_is_reported_as_an_error() {
         let response = provider_schema(Script {
             get_resources: Outcome::ReturnsNone,
             ..Script::default()
-        })
-        .await;
+        });
 
         assert_eq!(error_summaries(&response.diagnostics), ["Internal error"]);
     }
 
-    #[tokio::test]
-    async fn get_data_sources_that_returns_none_is_reported_as_an_error() {
+    #[test]
+    fn get_data_sources_that_returns_none_is_reported_as_an_error() {
         let response = provider_schema(Script {
             get_data_sources: Outcome::ReturnsNone,
             ..Script::default()
-        })
-        .await;
+        });
 
         assert_eq!(error_summaries(&response.diagnostics), ["Internal error"]);
     }
 
-    #[tokio::test]
-    async fn get_functions_that_returns_none_is_reported_as_an_error() {
+    #[test]
+    fn get_functions_that_returns_none_is_reported_as_an_error() {
         let response = provider_schema(Script {
             get_functions: Outcome::ReturnsNone,
             ..Script::default()
-        })
-        .await;
+        });
 
         assert_eq!(error_summaries(&response.diagnostics), ["Internal error"]);
     }
 
-    #[tokio::test]
-    async fn get_resources_that_records_an_error_reports_only_that_error() {
+    #[test]
+    fn get_resources_that_records_an_error_reports_only_that_error() {
         let response = provider_schema(Script {
             get_resources: Outcome::RecordsAnError,
             ..Script::default()
-        })
-        .await;
+        });
 
         assert_eq!(error_summaries(&response.diagnostics), [BACKEND_ERROR]);
     }
 
-    #[tokio::test]
-    async fn plan_destroy_that_succeeds_plans_a_null_state_and_keeps_its_private_state() {
-        let response = plan_destroy(Script::default()).await;
+    #[test]
+    fn plan_destroy_that_succeeds_plans_a_null_state_and_keeps_its_private_state() {
+        let response = plan_destroy(Script::default());
 
         assert!(response.diagnostics.is_empty());
         assert_eq!(response.planned_state, msgpack(NULL));
         assert_eq!(response.planned_private, PLANNED_PRIVATE);
     }
 
-    #[tokio::test]
-    async fn plan_destroy_that_returns_none_is_reported_as_an_error() {
+    #[test]
+    fn plan_destroy_that_returns_none_is_reported_as_an_error() {
         let response = plan_destroy(Script {
             plan_destroy: Outcome::ReturnsNone,
             ..Script::default()
-        })
-        .await;
+        });
 
         assert_eq!(error_summaries(&response.diagnostics), ["Internal error"]);
         assert_eq!(response.planned_state, None);
     }
 
-    #[tokio::test]
-    async fn plan_destroy_that_records_an_error_reports_only_that_error() {
+    #[test]
+    fn plan_destroy_that_records_an_error_reports_only_that_error() {
         let response = plan_destroy(Script {
             plan_destroy: Outcome::RecordsAnError,
             ..Script::default()
-        })
-        .await;
+        });
 
         assert_eq!(error_summaries(&response.diagnostics), [BACKEND_ERROR]);
         assert_eq!(response.planned_state, None);
     }
 
-    #[tokio::test]
-    async fn destroy_that_succeeds_returns_a_null_state_and_no_diagnostics() {
-        let response = apply_destroy(Script::default()).await;
+    #[test]
+    fn destroy_that_succeeds_returns_a_null_state_and_no_diagnostics() {
+        let response = apply_destroy(Script::default());
 
         assert!(response.diagnostics.is_empty());
         assert_eq!(response.new_state, msgpack(NULL));
     }
 
-    #[tokio::test]
-    async fn destroy_that_returns_none_is_reported_as_an_error() {
+    #[test]
+    fn destroy_that_returns_none_is_reported_as_an_error() {
         let response = apply_destroy(Script {
             destroy: Outcome::ReturnsNone,
             ..Script::default()
-        })
-        .await;
+        });
 
         assert_eq!(error_summaries(&response.diagnostics), ["Internal error"]);
         assert_eq!(response.new_state, None);
     }
 
-    #[tokio::test]
-    async fn destroy_that_records_an_error_reports_only_that_error() {
+    #[test]
+    fn destroy_that_records_an_error_reports_only_that_error() {
         let response = apply_destroy(Script {
             destroy: Outcome::RecordsAnError,
             ..Script::default()
-        })
-        .await;
+        });
 
         assert_eq!(error_summaries(&response.diagnostics), [BACKEND_ERROR]);
         assert_eq!(response.new_state, None);
